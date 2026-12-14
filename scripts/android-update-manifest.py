@@ -5,10 +5,13 @@ import re
 from pathlib import Path
 
 
-def build(badging, release, tag, asset, sha256, size, previous=None):
+PACKAGE_BY_CHANNEL = {"legacy_update": "ai.rabah.chat", "website": "ai.rabah.app"}
+
+
+def build(badging, release, tag, asset, sha256, size, previous=None, *, channel="legacy_update"):
     package = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging, re.M)
     sdk = re.search(r"^sdkVersion:'(\d+)'", badging, re.M)
-    if not package or not sdk or package[1] != "ai.rabah.chat":
+    if not package or not sdk or package[1] != PACKAGE_BY_CHANNEL.get(channel):
         raise ValueError("APK identity or minimum SDK is invalid")
     code, version, minimum = int(package[2]), package[3], int(sdk[1])
     if not 1 <= code <= 2_100_000_000 or not 1 <= minimum <= 100:
@@ -45,11 +48,12 @@ def main():
     parser = argparse.ArgumentParser()
     for field in ("badging", "release", "tag", "asset", "sha256", "size", "previous", "output"):
         parser.add_argument("--" + field, required=True, type=int if field == "size" else str)
+    parser.add_argument("--channel", choices=PACKAGE_BY_CHANNEL, default="legacy_update")
     args = parser.parse_args()
     previous = Path(args.previous)
     result = build(Path(args.badging).read_text(), json.loads(Path(args.release).read_text()),
                    args.tag, args.asset, args.sha256, args.size,
-                   json.loads(previous.read_text()) if previous.exists() else None)
+                   json.loads(previous.read_text()) if previous.exists() else None, channel=args.channel)
     raw = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     if len(raw.encode()) > 64 * 1024:
         raise ValueError("Update manifest exceeds the client size limit")

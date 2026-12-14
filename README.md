@@ -69,9 +69,13 @@ The old bucket is retained until a separate cleanup confirmation.
 
 ## Android app updates
 
-Android keeps the manual download link `https://download.rabah.ai/latest/Rabah-Android.apk`.
-The Android app checks `https://download.rabah.ai/android/latest.json`, which points to an
-immutable `android/<release-tag>/<apk>` object and contains the actual APK's `version_code`,
+The `website` channel publishes the `ai.rabah.app` APK to the fixed download link
+`https://download.rabah.ai/latest/Rabah-Android.apk`. Its release metadata is kept separately
+at `android/website/latest.json`; it does not update the old app in place.
+
+The `legacy_update` channel only updates `https://download.rabah.ai/android/latest.json` for
+`ai.rabah.chat`; it never changes the website link. Both manifests point to an
+immutable `android/<release-tag>/<apk>` object and contain the actual APK's `version_code`,
 `version`, package name, minimum SDK, SHA-256, size, release date and notes.
 
 The Android publishing workflow verifies the existing APK signing identity and reads version
