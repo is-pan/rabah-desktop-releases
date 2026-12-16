@@ -90,7 +90,7 @@ for candidate in "${candidate_tags[@]}"; do
       windows_asset="$candidate_windows"
       macos_asset="$candidate_macos"
       updater_enabled=false
-      if [[ "${ENABLE_ELECTRON_TAURI_HANDOVER:-false}" == "true" || -n "${ELECTRON_STAGE_TAG:-}" ]]; then
+      if [[ "${ELECTRON_TAURI_HANDOVER_TAG:-}" == "$candidate_tag" || -n "${ELECTRON_STAGE_TAG:-}" ]]; then
         updater_enabled=true
         windows_signature_asset="$electron_handover_win_sig"
         macos_updater_asset="$electron_handover_archive"

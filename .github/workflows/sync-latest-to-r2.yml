@@ -32,7 +32,7 @@ jobs:
       R2_BUCKET_NAME: rabah-desktop-downloads
       DOWNLOAD_BASE_URL: https://download.rabah.ai
       ELECTRON_STAGE_TAG: ${{ inputs.electron_stage_tag }}
-      ENABLE_ELECTRON_TAURI_HANDOVER: ${{ vars.ENABLE_ELECTRON_TAURI_HANDOVER }}
+      ELECTRON_TAURI_HANDOVER_TAG: ${{ vars.ELECTRON_TAURI_HANDOVER_TAG }}
 
     steps:
       - name: Check out release metadata repository

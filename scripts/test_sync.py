@@ -154,7 +154,7 @@ print(Path(sys.argv[-1]).stat().st_size)
             if handover == "stage":
                 env["ELECTRON_STAGE_TAG"] = f"desktop-v{version}"
             elif handover == "production":
-                env["ENABLE_ELECTRON_TAURI_HANDOVER"] = "true"
+                env["ELECTRON_TAURI_HANDOVER_TAG"] = f"desktop-v{version}"
             result = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode == 0, not fail, result.stderr + result.stdout)
             self.assertEqual(old.read_text(), "old Companion updater")

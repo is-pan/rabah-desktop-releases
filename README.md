@@ -57,8 +57,8 @@ R2 objects. Publish an Electron release as a prerelease first, then dispatch
 `desktop/updater-test/latest.json` without changing any production download.
 
 Tauri checks the signed feed at `desktop/updater/latest.json`. Leave the
-`ENABLE_ELECTRON_TAURI_HANDOVER` repository variable unset until both
-platforms pass an isolated migration from 0.2.7. Set it to `true` only when
+`ELECTRON_TAURI_HANDOVER_TAG` repository variable unset until both
+platforms pass an isolated migration from 0.2.7. Set it to the exact verified tag only when
 approved for cutover. The migration requires the legacy Tauri signatures
 on the Electron Windows installer and the macOS app tarball. Electron
 production syncs retain the Tauri package objects as a rollback source.
