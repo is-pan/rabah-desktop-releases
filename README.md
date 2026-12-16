@@ -50,10 +50,18 @@ The new fixed download paths are:
 - `https://download.rabah.ai/latest/SHA256SUMS.txt`
 - `https://download.rabah.ai/desktop/latest.json`
 
-Rabah Desktop checks the signed Tauri updater manifest at
-`https://download.rabah.ai/desktop/updater/latest.json`. Release assets must
-also contain the Windows installer signature and the signed macOS app archive;
-the R2 workflow rejects incomplete updater releases.
+Electron builds use `desktop/electron/latest.yml` and `desktop/electron/latest-mac.yml`.
+The sync verifies both feeds against their actual installers before writing any
+R2 objects. Publish an Electron release as a prerelease first, then dispatch
+`Sync latest release to R2` with `electron_stage_tag` to populate
+`desktop/updater-test/latest.json` without changing any production download.
+
+Tauri checks the signed feed at `desktop/updater/latest.json`. Leave the
+`ENABLE_ELECTRON_TAURI_HANDOVER` repository variable unset until both
+platforms pass an isolated migration from 0.2.7. Set it to `true` only when
+approved for cutover. The migration requires the legacy Tauri signatures
+on the Electron Windows installer and the macOS app tarball. Electron
+production syncs retain the Tauri package objects as a rollback source.
 
 The `desktop/latest.json` manifest points at immutable, versioned R2 object URLs and
 includes each installer's SHA-256 digest and byte size. GitHub Actions selects

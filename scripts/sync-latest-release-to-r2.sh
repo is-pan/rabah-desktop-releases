@@ -46,19 +46,69 @@ done < <(
   jq -r '
     .[]
     | select(.draft == false)
+    | select($stage == "" or .tag_name == $stage)
     | select(.tag_name | test("^desktop-v[0-9]+\\.[0-9]+\\.[0-9]+$"))
-    | .tag_name
-  ' "$releases_json" | sort -V -r
+    | [.tag_name, (.prerelease // false)] | @tsv
+  ' --arg stage "${ELECTRON_STAGE_TAG:-}" "$releases_json" | sort -V -r
 )
 
 selected_release=""
-for candidate_tag in "${candidate_tags[@]}"; do
+for candidate in "${candidate_tags[@]}"; do
+  IFS=$'\t' read -r candidate_tag candidate_prerelease <<<"$candidate"
   candidate_release="$(jq -c --arg tag "$candidate_tag" '.[] | select(.tag_name == $tag)' "$releases_json")"
   candidate_version="${candidate_tag#desktop-v}"
   candidate_windows="Rabah-Desktop-Windows-x64-v${candidate_version}-setup.exe"
   candidate_windows_signature="${candidate_windows}.sig"
   candidate_macos_updater="Rabah-Desktop-macOS-arm64-v${candidate_version}.app.tar.gz"
   candidate_macos_signature="${candidate_macos_updater}.sig"
+  IFS=. read -r version_major version_minor version_patch <<<"$candidate_version"
+  candidate_electron=false
+  if (( version_major > 0 || version_minor >= 3 )); then
+    candidate_electron=true
+    if [[ "$candidate_prerelease" == "true" && -z "${ELECTRON_STAGE_TAG:-}" ]]; then
+      continue
+    fi
+    candidate_windows="Rabah-Desktop-Setup-${candidate_version}-x64.exe"
+    candidate_macos="Rabah-Desktop-${candidate_version}-arm64.dmg"
+    candidate_electron_zip="Rabah-Desktop-${candidate_version}-arm64.zip"
+    electron_payloads=("$candidate_windows" "${candidate_windows}.blockmap" "$candidate_electron_zip" "${candidate_electron_zip}.blockmap" "$candidate_macos")
+    electron_handover_archive="Rabah-Desktop-macOS-arm64-v${candidate_version}.app.tar.gz"
+    electron_handover_win_sig="${candidate_windows}.sig"
+    electron_handover_mac_sig="${electron_handover_archive}.sig"
+    electron_assets=("${electron_payloads[@]}" latest.yml latest-mac.yml)
+    complete=true
+    for asset in "${electron_assets[@]}" SHA256SUMS.txt; do
+      if ! jq -e --arg name "$asset" 'any(.assets[]; .name == $name)' <<<"$candidate_release" >/dev/null; then
+        complete=false
+        break
+      fi
+    done
+    if [[ "$complete" == "true" ]]; then
+      selected_release="$candidate_release"
+      selected_tag="$candidate_tag"
+      version="$candidate_version"
+      windows_asset="$candidate_windows"
+      macos_asset="$candidate_macos"
+      updater_enabled=false
+      if [[ "${ENABLE_ELECTRON_TAURI_HANDOVER:-false}" == "true" || -n "${ELECTRON_STAGE_TAG:-}" ]]; then
+        updater_enabled=true
+        windows_signature_asset="$electron_handover_win_sig"
+        macos_updater_asset="$electron_handover_archive"
+        macos_signature_asset="$electron_handover_mac_sig"
+        for asset in "$windows_signature_asset" "$macos_updater_asset" "$macos_signature_asset"; do
+          jq -e --arg name "$asset" 'any(.assets[]; .name == $name)' <<<"$candidate_release" >/dev/null || {
+            printf 'Missing Tauri migration asset: %s\n' "$asset" >&2
+            exit 1
+          }
+        done
+      fi
+      break
+    fi
+    continue
+  fi
+  if [[ -n "${ELECTRON_STAGE_TAG:-}" ]]; then
+    continue
+  fi
 
   candidate_macos="$(
     jq -r --arg version "$candidate_version" '
@@ -78,7 +128,6 @@ for candidate_tag in "${candidate_tags[@]}"; do
   has_macos_updater="$(jq -r --arg name "$candidate_macos_updater" 'any(.assets[]; .name == $name)' <<<"$candidate_release")"
   has_macos_signature="$(jq -r --arg name "$candidate_macos_signature" 'any(.assets[]; .name == $name)' <<<"$candidate_release")"
 
-  IFS=. read -r version_major version_minor version_patch <<<"$candidate_version"
   requires_updater=false
   if (( version_major > 0 || version_minor > 1 || (version_minor == 1 && version_patch >= 42) )); then
     requires_updater=true
@@ -133,6 +182,13 @@ if [[ "$updater_enabled" == "true" ]]; then
     --pattern "$macos_signature_asset"
   )
 fi
+if [[ "$candidate_electron" == "true" ]]; then
+  for asset in "${electron_assets[@]}"; do
+    if [[ "$asset" != "$windows_asset" && "$asset" != "$macos_asset" ]]; then
+      download_args+=(--pattern "$asset")
+    fi
+  done
+fi
 gh release download "${download_args[@]}"
 
 checksum_for() {
@@ -173,7 +229,17 @@ macos_sha256="$(checksum_for "$macos_asset")"
 windows_size="$(stat -c '%s' "$release_dir/$windows_asset")"
 macos_size="$(stat -c '%s' "$release_dir/$macos_asset")"
 
+if [[ "$candidate_electron" == "true" ]]; then
+  for asset in "${electron_assets[@]}"; do
+    checksum_for "$asset" >/dev/null
+  done
+  python3 scripts/check-electron-feed.py "$release_dir" "$version"
+fi
+
 version_prefix="versions/${selected_tag}"
+if [[ -n "${ELECTRON_STAGE_TAG:-}" ]]; then
+  version_prefix="desktop/updater-test/versions/${selected_tag}"
+fi
 windows_version_key="${version_prefix}/${windows_asset}"
 macos_version_key="${version_prefix}/${macos_asset}"
 checksums_version_key="${version_prefix}/SHA256SUMS.txt"
@@ -241,6 +307,24 @@ upload_file() {
   fi
 }
 
+write_tauri_updater() {
+  local destination="$1"
+  jq -n \
+    --arg version "$version" \
+    --arg notes "$(jq -r '.body // ""' <<<"$selected_release")" \
+    --arg pub_date "$published_at" \
+    --arg windows_url "${download_base_url}/${windows_version_key}" \
+    --arg windows_signature "$(<"$release_dir/$windows_signature_asset")" \
+    --arg macos_url "${download_base_url}/${macos_updater_key}" \
+    --arg macos_signature "$(<"$release_dir/$macos_signature_asset")" \
+    '{version:$version, notes:$notes, pub_date:$pub_date, platforms:{
+      "windows-x86_64":{url:$windows_url, signature:$windows_signature},
+      "darwin-aarch64":{url:$macos_url, signature:$macos_signature}
+    }}' > "$release_dir/updater-latest.json"
+  upload_file "$release_dir/updater-latest.json" "$destination" \
+    "application/json; charset=utf-8" "no-cache, no-store, must-revalidate"
+}
+
 printf 'Uploading immutable version objects...\n'
 upload_file \
   "$release_dir/$windows_asset" \
@@ -276,6 +360,24 @@ if [[ "$updater_enabled" == "true" ]]; then
     "$macos_signature_key" \
     "text/plain; charset=utf-8" \
     "public, max-age=31536000, immutable"
+fi
+
+if [[ -n "${ELECTRON_STAGE_TAG:-}" ]]; then
+  write_tauri_updater "desktop/updater-test/latest.json"
+  printf 'Staged the Tauri handover for %s; production pointers are unchanged.\n' "$selected_tag"
+  exit 0
+fi
+
+if [[ "$candidate_electron" == "true" ]]; then
+  printf 'Publishing Electron update assets before the feed pointers...\n'
+  for asset in "${electron_payloads[@]}"; do
+    upload_file "$release_dir/$asset" "desktop/electron/$asset" \
+      "application/octet-stream" "public, max-age=31536000, immutable"
+  done
+  for manifest in latest.yml latest-mac.yml; do
+    upload_file "$release_dir/$manifest" "desktop/electron/$manifest" \
+      "application/yaml; charset=utf-8" "no-cache, no-store, must-revalidate"
+  done
 fi
 
 printf 'Updating stable latest download paths...\n'
@@ -337,39 +439,10 @@ jq -n \
     checksums_url: $checksums_url
   }' > "$latest_json"
 
-if [[ "$updater_enabled" == "true" ]]; then
-  updater_json="$release_dir/updater-latest.json"
-  windows_signature="$(<"$release_dir/$windows_signature_asset")"
-  macos_signature="$(<"$release_dir/$macos_signature_asset")"
-  release_notes="$(jq -r '.body // ""' <<<"$selected_release")"
-  jq -n \
-    --arg version "$version" \
-    --arg notes "$release_notes" \
-    --arg pub_date "$published_at" \
-    --arg windows_url "${download_base_url}/${windows_version_key}" \
-    --arg windows_signature "$windows_signature" \
-    --arg macos_url "${download_base_url}/${macos_updater_key}" \
-    --arg macos_signature "$macos_signature" \
-    '{
-      version: $version,
-      notes: $notes,
-      pub_date: $pub_date,
-      platforms: {
-        "windows-x86_64": {
-          url: $windows_url,
-          signature: $windows_signature
-        },
-        "darwin-aarch64": {
-          url: $macos_url,
-          signature: $macos_signature
-        }
-      }
-    }' > "$updater_json"
-  upload_file \
-    "$updater_json" \
-    "desktop/updater/latest.json" \
-    "application/json; charset=utf-8" \
-    "no-cache, no-store, must-revalidate"
+if [[ "$candidate_electron" == "true" && "$updater_enabled" != "true" ]]; then
+  printf 'Leaving the existing Tauri updater manifest unchanged.\n'
+elif [[ "$updater_enabled" == "true" ]]; then
+  write_tauri_updater "desktop/updater/latest.json"
   printf 'Updater manifest published for %s (macOS updater SHA-256 %s)\n' \
     "$selected_tag" "$macos_updater_sha256"
 else
@@ -387,6 +460,11 @@ upload_file \
   "desktop/latest.json" \
   "application/json; charset=utf-8" \
   "no-cache, no-store, must-revalidate"
+
+if [[ "$candidate_electron" == "true" ]]; then
+  printf 'R2 latest sync completed: %s (previous releases retained)\n' "$selected_tag"
+  exit 0
+fi
 
 printf 'Removing superseded version objects from the isolated download bucket...\n'
 while IFS= read -r object_key; do

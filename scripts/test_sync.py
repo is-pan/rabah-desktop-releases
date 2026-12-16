@@ -1,4 +1,5 @@
 """Exercise the release pipeline using local GitHub and R2 substitutes."""
+import base64
 import hashlib
 import io
 import json
@@ -28,8 +29,21 @@ class ReleaseSyncTest(unittest.TestCase):
     def test_unexpected_bucket_is_rejected_without_writes(self):
         self.run_sync(bucket_name="unrelated-bucket", fail=True)
 
+    def test_electron_publishes_new_feed_without_touching_tauri(self):
+        self.run_sync(electron=True)
+
+    def test_electron_bad_feed_stops_before_upload(self):
+        self.run_sync(electron=True, bad_feed=True, fail=True)
+
+    def test_electron_migration_stage_does_not_write_production(self):
+        self.run_sync(electron=True, handover="stage")
+
+    def test_electron_migration_can_switch_explicitly(self):
+        self.run_sync(electron=True, handover="production")
+
     def run_sync(self, root="Rabah Desktop.app", bad_signature=False,
-                 corrupt_readback=False, fail=False, bucket_name="rabah-desktop-downloads"):
+                 corrupt_readback=False, fail=False, bucket_name="rabah-desktop-downloads",
+                 electron=False, bad_feed=False, handover=None):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             assets, bucket, bins = [base / name for name in ("assets", "bucket", "bin")]
@@ -40,22 +54,41 @@ class ReleaseSyncTest(unittest.TestCase):
                      "Rabah-Desktop-macOS-arm64-v0.2.0.dmg",
                      "Rabah-Desktop-macOS-arm64-v0.2.0.app.tar.gz",
                      "Rabah-Desktop-macOS-arm64-v0.2.0.app.tar.gz.sig"]
+            version = "0.3.2" if electron else "0.2.0"
+            if electron:
+                win = f"Rabah-Desktop-Setup-{version}-x64.exe"
+                mac = f"Rabah-Desktop-{version}-arm64.zip"
+                dmg = f"Rabah-Desktop-{version}-arm64.dmg"
+                names = [win, mac, dmg, win + ".blockmap", mac + ".blockmap", "latest.yml", "latest-mac.yml"]
+                if handover:
+                    archive_name = f"Rabah-Desktop-macOS-arm64-v{version}.app.tar.gz"
+                    names += [win + ".sig", archive_name, archive_name + ".sig"]
             for name in names:
                 (assets / name).write_bytes(name.encode())
-            with tarfile.open(assets / names[3], "w:gz") as archive:
-                entry = tarfile.TarInfo(root)
-                entry.type = tarfile.DIRTYPE
-                archive.addfile(entry)
-                content = b"app"
-                entry = tarfile.TarInfo(root + "/Contents/app")
-                entry.size = len(content)
-                archive.addfile(entry, io.BytesIO(content))
+            if electron:
+                for channel, package in (("latest.yml", win), ("latest-mac.yml", mac)):
+                    data = (assets / package).read_bytes()
+                    digest = base64.b64encode(hashlib.sha512(data).digest()).decode()
+                    (assets / channel).write_text(json.dumps({
+                        "version": version, "path": package,
+                        "sha512": "invalid" if bad_feed else digest,
+                        "files": [{"url": package, "sha512": digest, "size": len(data)}],
+                    }))
+            if not electron or handover:
+                with tarfile.open(assets / (archive_name if electron else names[3]), "w:gz") as archive:
+                    entry = tarfile.TarInfo(root)
+                    entry.type = tarfile.DIRTYPE
+                    archive.addfile(entry)
+                    content = b"app"
+                    entry = tarfile.TarInfo(root + "/Contents/app")
+                    entry.size = len(content)
+                    archive.addfile(entry, io.BytesIO(content))
             hashes = [hashlib.sha256((assets / name).read_bytes()).hexdigest() for name in names]
             if bad_signature:
                 hashes[1] = "0" * 64
             (assets / "SHA256SUMS.txt").write_text("".join(f"{digest}  {name}\n" for digest, name in zip(hashes, names)))
-            release = {"draft": False, "tag_name": "desktop-v0.2.0",
-                       "html_url": "https://github.com/is-pan/rabah-desktop-releases/releases/tag/desktop-v0.2.0",
+            release = {"draft": False, "prerelease": handover == "stage", "tag_name": f"desktop-v{version}",
+                       "html_url": f"https://github.com/is-pan/rabah-desktop-releases/releases/tag/desktop-v{version}",
                        "published_at": "2026-10-13T00:00:00Z", "body": "Desktop",
                        "assets": [{"name": name} for name in names + ["SHA256SUMS.txt"]]}
             (base / "releases.json").write_text(json.dumps([release]))
@@ -63,6 +96,9 @@ class ReleaseSyncTest(unittest.TestCase):
             old = bucket / "updater/latest.json"
             old.parent.mkdir()
             old.write_text("old Companion updater")
+            tauri = bucket / "desktop/updater/latest.json"
+            tauri.parent.mkdir(parents=True)
+            tauri.write_text("existing Tauri updater")
             stale = bucket / "versions/desktop-v0.1.66/file"
             stale.parent.mkdir(parents=True)
             stale.write_text("old Desktop")
@@ -115,18 +151,45 @@ print(Path(sys.argv[-1]).stat().st_size)
                    "DOWNLOAD_BASE_URL": "https://download.rabah.ai"}
             if corrupt_readback:
                 env["CORRUPT_READBACK"] = "1"
+            if handover == "stage":
+                env["ELECTRON_STAGE_TAG"] = f"desktop-v{version}"
+            elif handover == "production":
+                env["ENABLE_ELECTRON_TAURI_HANDOVER"] = "true"
             result = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode == 0, not fail, result.stderr + result.stdout)
             self.assertEqual(old.read_text(), "old Companion updater")
             manifest = bucket / "desktop/latest.json"
+            if handover == "stage":
+                self.assertFalse(manifest.exists())
+                self.assertEqual(tauri.read_text(), "existing Tauri updater")
+                staged = json.loads((bucket/"desktop/updater-test/latest.json").read_text())
+                self.assertEqual(staged["version"], version)
+                self.assertIn("/desktop/updater-test/versions/", staged["platforms"]["windows-x86_64"]["url"])
+                self.assertFalse((bucket/"desktop/electron/latest.yml").exists())
+                self.assertFalse((bucket/"latest").exists())
+                return
             if fail:
                 self.assertFalse(manifest.exists())
                 self.assertTrue(stale.exists())
+                self.assertEqual(tauri.read_text(), "existing Tauri updater")
+                self.assertFalse((bucket/"desktop/electron/latest.yml").exists())
             else:
-                self.assertEqual(json.loads(manifest.read_text())["version"], "0.2.0")
+                self.assertEqual(json.loads(manifest.read_text())["version"], version)
                 self.assertFalse((bucket/"desktop/index.html").exists())
-                self.assertEqual(json.loads((bucket/"desktop/updater/latest.json").read_text())["version"], "0.2.0")
-                self.assertFalse(stale.exists())
+                if electron:
+                    if handover == "production":
+                        self.assertEqual(json.loads(tauri.read_text())["version"], version)
+                    else:
+                        self.assertEqual(tauri.read_text(), "existing Tauri updater")
+                    self.assertTrue(stale.exists())
+                    for name in names[:7]:
+                        self.assertEqual((bucket/"desktop/electron"/name).read_bytes(), (assets/name).read_bytes())
+                    calls = (base/"calls").read_text()
+                    self.assertLess(calls.index(f"desktop/electron/{win}"), calls.index("desktop/electron/latest.yml"))
+                    self.assertEqual((bucket/"latest/Rabah-Desktop-Windows-x64-setup.exe").read_bytes(), win.encode())
+                else:
+                    self.assertEqual(json.loads(tauri.read_text())["version"], version)
+                    self.assertFalse(stale.exists())
 
 
 if __name__ == "__main__":
