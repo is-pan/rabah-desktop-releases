@@ -4,8 +4,26 @@ import base64
 import hashlib
 from pathlib import Path
 import sys
+import zipfile
 
 import yaml
+
+UPDATE_FEED = "https://download.rabah.ai/desktop/electron"
+MAC_FEED_FILE = "Rabah Desktop.app/Contents/Resources/app-update.yml"
+# Already out without the file. The hourly sync still checks the latest release.
+MAC_RELEASES_WITHOUT_FEED = {"0.3.13"}
+
+
+def check_mac_app_knows_feed(archive, version):
+    """An installed Mac app without app-update.yml can never find an update."""
+    if version in MAC_RELEASES_WITHOUT_FEED:
+        return
+    with zipfile.ZipFile(archive) as app:
+        if MAC_FEED_FILE not in app.namelist():
+            raise ValueError(f"{archive.name} has no app-update.yml: installed Macs could not update")
+        feed = yaml.safe_load(app.read(MAC_FEED_FILE))
+    if feed.get("url") != UPDATE_FEED:
+        raise ValueError(f"{archive.name} looks for updates at {feed.get('url')}")
 
 
 def check(root, version):
@@ -37,6 +55,7 @@ def check(root, version):
                 raise ValueError(f"Electron updater top-level checksum mismatch: {name}")
         if primary not in seen:
             raise ValueError(f"Missing primary installer in {filename}")
+    check_mac_app_knows_feed(root / mac_zip, version)
 
 
 if __name__ == "__main__":

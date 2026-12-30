@@ -9,6 +9,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+import zipfile
 
 SCRIPT = Path(__file__).with_name("sync-latest-release-to-r2.sh")
 
@@ -35,6 +36,15 @@ class ReleaseSyncTest(unittest.TestCase):
     def test_electron_bad_feed_stops_before_upload(self):
         self.run_sync(electron=True, bad_feed=True, fail=True)
 
+    def test_mac_app_without_update_feed_stops_before_upload(self):
+        self.run_sync(electron=True, mac_feed=None, fail=True)
+
+    def test_mac_app_with_another_update_feed_stops_before_upload(self):
+        self.run_sync(electron=True, mac_feed="https://example.com/feed", fail=True)
+
+    def test_release_already_out_without_update_feed_still_syncs(self):
+        self.run_sync(electron=True, mac_feed=None, version="0.3.13")
+
     def test_electron_migration_stage_does_not_write_production(self):
         self.run_sync(electron=True, handover="stage")
 
@@ -43,7 +53,8 @@ class ReleaseSyncTest(unittest.TestCase):
 
     def run_sync(self, root="Rabah Desktop.app", bad_signature=False,
                  corrupt_readback=False, fail=False, bucket_name="rabah-desktop-downloads",
-                 electron=False, bad_feed=False, handover=None):
+                 electron=False, bad_feed=False, handover=None, version=None,
+                 mac_feed="https://download.rabah.ai/desktop/electron"):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             assets, bucket, bins = [base / name for name in ("assets", "bucket", "bin")]
@@ -54,7 +65,7 @@ class ReleaseSyncTest(unittest.TestCase):
                      "Rabah-Desktop-macOS-arm64-v0.2.0.dmg",
                      "Rabah-Desktop-macOS-arm64-v0.2.0.app.tar.gz",
                      "Rabah-Desktop-macOS-arm64-v0.2.0.app.tar.gz.sig"]
-            version = "0.3.2" if electron else "0.2.0"
+            version = version or ("0.3.2" if electron else "0.2.0")
             if electron:
                 win = f"Rabah-Desktop-Setup-{version}-x64.exe"
                 mac = f"Rabah-Desktop-{version}-arm64.zip"
@@ -66,6 +77,11 @@ class ReleaseSyncTest(unittest.TestCase):
             for name in names:
                 (assets / name).write_bytes(name.encode())
             if electron:
+                with zipfile.ZipFile(assets / mac, "w") as archive:
+                    archive.writestr("Rabah Desktop.app/Contents/Info.plist", "app")
+                    if mac_feed:
+                        archive.writestr("Rabah Desktop.app/Contents/Resources/app-update.yml",
+                                         f"provider: generic\nurl: {mac_feed}\n")
                 for channel, package in (("latest.yml", win), ("latest-mac.yml", mac)):
                     data = (assets / package).read_bytes()
                     digest = base64.b64encode(hashlib.sha512(data).digest()).decode()
